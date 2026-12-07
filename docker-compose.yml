@@ -24,7 +24,6 @@ services:
       # Official Lidarr, brainzmash and musicbrainz.org are fixed at 1 request / 2s; rate limit is ignored for them.
       #- MUSICBRAINZ_SOURCES=http://mb1:5000/ws/2|1|0,https://musicbrainz.org/ws/2|2
       #- LMD_UPSTREAMS=https://api.lidarr.audio/api/v0.4|2
-      #- TELEMETRY=false   # turns off anonymous usage statistics (see README)
     restart: unless-stopped
     depends_on:
       nulmd-db:

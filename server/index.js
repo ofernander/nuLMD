@@ -3,6 +3,7 @@ process.env.NODE_ENV = 'production';
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
+const fs = require('fs');
 const path = require('path');
 const { logger, setLogLevel } = require('./lib/logger');
 const config = require('./lib/config');
@@ -19,7 +20,6 @@ const { processJob } = require('./lib/jobProcessor');
 const imageDownloadQueue = require('./lib/imageDownloadQueue');
 const lidarrClient = require('./lib/lidarrClient');
 const blocklist = require('./lib/blocklist');
-const telemetry = require('./lib/telemetry');
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -246,6 +246,9 @@ async function start() {
     await config.load();
     logger.info('Configuration loaded');
 
+    // Telemetry was removed: delete the install ID it kept beside config.yml; every error, a missing file included, is ignored
+    fs.rm(path.join(path.dirname(config.configPath), 'thoth-install-id'), { force: true }, () => {});
+
     // Apply persisted log level — overrides env var if user has saved a preference via UI
     const persistedLevel = config.get('server.logLevel');
     if (persistedLevel) {
@@ -291,9 +294,6 @@ async function start() {
     // Periodic health check — reconnects if Lidarr restarts after nuLMD starts
     lidarrClient.startHealthCheck();
 
-    // Anonymous usage statistics (README, "Usage statistics / Telemetry"); not awaited, never affects startup
-    telemetry.start();
-
     // Start listening
     app.listen(PORT, () => {
       const serverUrl = process.env.SERVER_URL || `http://localhost:${PORT}`;
@@ -319,7 +319,6 @@ process.on('SIGTERM', () => {
   flushImageBursts();   // an image burst still open is written out
   backgroundJobQueue.stopProcessor();
   imageDownloadQueue.stopProcessor();
-  telemetry.stop();
   process.exit(0);
 });
 
@@ -328,7 +327,6 @@ process.on('SIGINT', () => {
   flushImageBursts();   // an image burst still open is written out
   backgroundJobQueue.stopProcessor();
   imageDownloadQueue.stopProcessor();
-  telemetry.stop();
   process.exit(0);
 });
 
