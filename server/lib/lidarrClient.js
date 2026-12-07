@@ -31,6 +31,7 @@ class LidarrClient {
     this.lastCheckOk = null;
     this.lastCheckAt = null;
     this.lastError = null;
+    this.version = null;      // Lidarr's version from the last successful probe
   }
 
   /**
@@ -79,6 +80,7 @@ class LidarrClient {
     try {
       const response = await this.client.get('/system/status');
       const version = response.data?.version || 'unknown';
+      this.version = response.data?.version || null;
       this.lastCheckOk = true;
       this.lastCheckAt = Date.now();
       this.lastError = null;
@@ -370,6 +372,7 @@ class LidarrClient {
       connected: this.lastCheckOk === true,
       clientReady: !!this.client,
       artistCount: this.artistMap.size,
+      version: this.version,
       lastMapRefresh: this.lastMapRefresh ? new Date(this.lastMapRefresh).toISOString() : null,
       lastCheckAt: this.lastCheckAt ? new Date(this.lastCheckAt).toISOString() : null,
       lastError: this.lastError

@@ -3,6 +3,7 @@ logs/
 *.log
 data/
 config/config.yml
+config/thoth-install-id
 .env
 .DS_Store
 *.swp

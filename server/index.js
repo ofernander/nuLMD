@@ -19,6 +19,7 @@ const { processJob } = require('./lib/jobProcessor');
 const imageDownloadQueue = require('./lib/imageDownloadQueue');
 const lidarrClient = require('./lib/lidarrClient');
 const blocklist = require('./lib/blocklist');
+const telemetry = require('./lib/telemetry');
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -290,6 +291,9 @@ async function start() {
     // Periodic health check — reconnects if Lidarr restarts after nuLMD starts
     lidarrClient.startHealthCheck();
 
+    // Anonymous usage statistics (README, "Usage statistics / Telemetry"); not awaited, never affects startup
+    telemetry.start();
+
     // Start listening
     app.listen(PORT, () => {
       const serverUrl = process.env.SERVER_URL || `http://localhost:${PORT}`;
@@ -315,6 +319,7 @@ process.on('SIGTERM', () => {
   flushImageBursts();   // an image burst still open is written out
   backgroundJobQueue.stopProcessor();
   imageDownloadQueue.stopProcessor();
+  telemetry.stop();
   process.exit(0);
 });
 
@@ -323,6 +328,7 @@ process.on('SIGINT', () => {
   flushImageBursts();   // an image burst still open is written out
   backgroundJobQueue.stopProcessor();
   imageDownloadQueue.stopProcessor();
+  telemetry.stop();
   process.exit(0);
 });
 

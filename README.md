@@ -57,6 +57,7 @@ services:
       - LIDARR_URL=http://<lidarr-URL>:8686
       - LIDARR_API_KEY=
       - FANART_API_KEY=
+      #- TELEMETRY=false   # turns off anonymous usage statistics (see README)
     restart: unless-stopped
     depends_on:
       nulmd-db:
@@ -153,6 +154,7 @@ services:
       - LIDARR_URL=http://lidarr:8686
       - LIDARR_API_KEY=
       - FANART_API_KEY=
+      #- TELEMETRY=false   # turns off anonymous usage statistics (see README)
     restart: unless-stopped
     depends_on:
       nulmd-db:
@@ -320,6 +322,11 @@ Change `POSTGRES_DB` to a new name and start v5. It creates the database and set
 - LMD_UPSTREAMS=
 - WS2_API_KEY=
 - FANART_API_KEY=
+- TELEMETRY=true
+
+The Lidarr integration is on when it has both a URL and an API key, and Fanart is on when it has a key. There is no switch: to turn one
+off, remove its key (in the UI, then restart the server) or take the variable out of your compose file. A value set in the environment
+always wins over the one saved in the UI, and the UI shows such a field as read-only.
 
 The Lidarr integration is on when it has both a URL and an API key, and Fanart is on when it has a key. There is no switch: to turn one
 off, remove its key (in the UI, then restart the server) or take the variable out of your compose file. A value set in the environment
@@ -471,3 +478,25 @@ Settings → Metadata Sources → Custom
 URL stand alone - `http://localhost:5001`
 URL with stack - `http://nulmd-server:5001`
 
+## Usage statistics / Telemetry
+Out of simple curiosity this app collects and sends anonymous usage statistics which includes the following.
+
+What is sent:
+- A random ID generated on first run (not derived from your device, account or anything about you)
+- The nuLMD version
+- Node.js major version, operating system and CPU architecture
+- App specific settings:
+  - whether nuLMD runs from the Docker image or from source, and the PostgreSQL major version
+  - whether the Lidarr integration is set up and connected, the Lidarr version (major.minor) and the size of your Lidarr library in broad ranges (for example 51-200 artists)
+  - whether Fanart.tv is enabled (never the key)
+  - whether the /ws/2 API is enabled and whether it requires an API key (never the keys)
+  - how many MusicBrainz sources and Lidarr metadata upstreams are configured (never their addresses)
+  - how many artists, albums and images nuLMD holds in its cache, in broad ranges (for example 1001-10000)
+  - the metadata TTL setting in days
+- Your IP address, stored with each ping for up to 30 days solely to detect and block abuse, then erased. It is never shown in any statistics.
+
+What is **not** sent: names, location data/position, artist, album or track names, MusicBrainz IDs or anything else about your music library, server addresses, API keys or passwords, or ANY other personal data.
+
+Data collected is never given to a 3rd party in any form.
+
+>**To turn telemetry off: set `TELEMETRY=false` in the container's environment.**

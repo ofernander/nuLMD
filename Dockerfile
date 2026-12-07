@@ -21,6 +21,7 @@ EXPOSE 5001
 ENV NODE_ENV=production
 ENV PORT=5001
 ENV CONFIG_PATH=/app/config/config.yml
+ENV NULMD_RUNTIME=docker
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
