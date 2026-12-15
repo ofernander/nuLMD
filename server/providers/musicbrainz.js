@@ -2,17 +2,18 @@ const BaseProvider = require('./base');
 const { logger } = require('../lib/logger');
 const { INC } = require('../lib/mbRequests');
 
-// Retry budgets per operation. Search rides out MB's intermittent 503s: up to 10 tries,
-// backoff capped at 3s + jitter (rate limiter already spaces requests 2s).
-const SEARCH_RETRY = { maxRetries: 10, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 1000 };
-const DEFAULT_RETRY = { maxRetries: 10, backoffMs: 3000 };
+// Retry budgets per operation: 4 tries for every kind of request. A 429/503 (MusicBrainz is busy) waits for Retry-After
+// or backs off from 5 s, doubling (busyBackoff, see base.js); other transient errors use the backoff given here.
+const BUSY = { busyBackoff: true };
+const SEARCH_RETRY = { ...BUSY, maxRetries: 4, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 1000 };
+const DEFAULT_RETRY = { ...BUSY, maxRetries: 4, backoffMs: 3000 };
 // A page of a bulk browse is heavy (up to 100 releases with their tracklists). It gets its own timeout, and when a
 // page fails (timeout, 5xx) the next try asks for half as many items instead of repeating the request that just
 // failed. Paging follows what comes back, so a smaller page only costs more calls.
 const PAGE_TIMEOUT_MS = 30000;
 const PAGE_SIZE = 100;
 const MIN_PAGE_SIZE = 10;
-const PAGE_RETRY = { maxRetries: 2, backoffMs: 3000 };
+const PAGE_RETRY = { ...BUSY, maxRetries: 2, backoffMs: 3000 };
 // A search from a client of /ws/2: ride out a busy spell briefly (4 real tries, a few seconds of backoff), but don't
 // leave the client waiting minutes. Two places apply it, because the pool counts differently from the provider:
 //  - WS2_SEARCH_TRY: the provider's own retry, used when there is a single source (the pool steps aside then)
@@ -20,7 +21,7 @@ const PAGE_RETRY = { maxRetries: 2, backoffMs: 3000 };
 //    again" step, so it is twice the tries to mean the same thing. (With one MusicBrainz source the pool's circuit
 //    breaker, which rests a source after 3 failures in a row, ends the tries sooner: a search gets 3 there.)
 const WS2_SEARCH_TRIES = 4;
-const WS2_SEARCH_TRY = { maxRetries: WS2_SEARCH_TRIES, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 500 };
+const WS2_SEARCH_TRY = { ...BUSY, maxRetries: WS2_SEARCH_TRIES, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 500 };
 const WS2_SEARCH_RETRY = { ...WS2_SEARCH_TRY, maxRetries: WS2_SEARCH_TRIES * 2 };
 
 class MusicBrainzProvider extends BaseProvider {
