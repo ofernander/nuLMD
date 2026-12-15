@@ -182,7 +182,9 @@ async function fetchArtistAlbums(job) {
       await albumWikiQueueFn('fetch_album_wiki', 'release_group', rgMbid, 1, forceRefresh ? { forceRefresh: true } : null, rootJobId, artistMbid);
     }
     if (imagesNeeded.has(rgMbid)) {
-      await backgroundJobQueue.queueJob('fetch_album_images', 'release_group', rgMbid, 1, null, rootJobId, artistMbid);
+      // Forced: the album still has no cover (albumsNeedingImages says so), and queueJob leaves a completed job from an
+      // earlier run completed, so the cover would never be looked up again
+      await backgroundJobQueue.forceQueueJob('fetch_album_images', 'release_group', rgMbid, 1, null, rootJobId, artistMbid);
     }
   }
 
