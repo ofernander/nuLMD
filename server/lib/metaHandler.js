@@ -10,8 +10,13 @@ const { archiveKey } = require('./mbRequests');
 const BaseProvider = require('../providers/base');
 const blocklist = require('./blocklist');
 
-// A release-group list longer than this is refused (the same safety limit the artist job always had)
-const MAX_GROUPS = 2000;
+// A release-group list longer than this is refused (the same safety limit the artist job always had).
+// CATALOG_MAX_GROUPS changes it; unset, empty or not a positive whole number means the default.
+const DEFAULT_MAX_GROUPS = 2000;
+function maxGroups() {
+  const n = Number(String(process.env.CATALOG_MAX_GROUPS ?? '').trim());
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_GROUPS;
+}
 
 // An artist's catalog job is queued from an album request at most this often
 const CATALOG_QUEUE_THROTTLE_MS = 10 * 60 * 1000;
@@ -34,6 +39,22 @@ class ArtistService {
 
   // artist -> when its catalog job was last queued from an album request
   catalogQueuedAt = new Map();
+
+  // artist -> when its catalog was last refused for having more release groups than the limit. Such an artist is not
+  // due again for a day: the refusal would only repeat, and each one ends in a Lidarr refresh that asks again.
+  overLimitAt = new Map();
+
+  markOverLimit(mbid) {
+    this.overLimitAt.set(mbid, Date.now());
+  }
+
+  recentlyOverLimit(mbid) {
+    const at = this.overLimitAt.get(mbid);
+    if (at === undefined) return false;
+    if (Date.now() - at < DAY_MS) return true;
+    this.overLimitAt.delete(mbid);
+    return false;
+  }
 
   albumWaitMs = ALBUM_WAIT_MS;
   albumWaitPollMs = ALBUM_WAIT_POLL_MS;
@@ -460,7 +481,7 @@ class ArtistService {
     // 1. Every release group
     const groupIds = [];
     const groupsBrowse = await mbOnly.browseReleaseGroups(artistMbid, {
-      maxTotal: MAX_GROUPS,
+      maxTotal: maxGroups(),
       onPage: async page => {
         // A wiki overview is not MusicBrainz data and must survive the store
         const held = await database.query('SELECT mbid, overview FROM release_groups WHERE mbid = ANY($1::uuid[])', [page.map(g => g.id)]);
@@ -553,8 +574,8 @@ class ArtistService {
     }
 
     const listed = await upstream.getArtistAlbums(artistMbid);
-    if (listed.length > MAX_GROUPS) {
-      throw Object.assign(new Error(`Upstream: artist ${artistMbid} has ${listed.length} release groups, over the limit of ${MAX_GROUPS}`), { overLimit: true });
+    if (listed.length > maxGroups()) {
+      throw Object.assign(new Error(`Upstream: artist ${artistMbid} has ${listed.length} release groups, over the limit of ${maxGroups()}`), { overLimit: true });
     }
     const albums = listed.filter(a => !blocklist.isBlocked('release_group', a.id));
 
@@ -617,9 +638,11 @@ class ArtistService {
   /**
    * Does this artist's catalog need fetching? When it is missing or past its TTL, or when it came from an upstream
    * because MusicBrainz was down (provisional). An artist served from before the bulk fetch existed (complete, but
-   * unverified) waits for its TTL like any other, so an upgrade is not a burst.
+   * unverified) waits for its TTL like any other, so an upgrade is not a burst. An artist refused in the last day for
+   * having too many release groups is not due.
    */
   async catalogDue(mbid) {
+    if (this.recentlyOverLimit(mbid)) return false;
     const artist = await database.getArtist(mbid);
     return !artist || !artist.catalog_complete_at || this.isStale(artist) || !!artist.catalog_provisional;
   }

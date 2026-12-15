@@ -148,6 +148,7 @@ async function fetchArtistAlbums(job) {
       // Safety: refuse to process artists with absurd album counts
       if (error.overLimit) {
         logger.warn(`fetchArtistAlbums: artist ${artistMbid} skipped: ${error.message}`);
+        metaHandler.markOverLimit(artistMbid);
         return;
       }
       throw error;
