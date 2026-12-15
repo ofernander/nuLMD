@@ -320,6 +320,9 @@ Change `POSTGRES_DB` to a new name and start v5. It creates the database and set
 - LMD_UPSTREAMS=
 - WS2_API_KEY=
 - FANART_API_KEY=
+- CAA_COVER_SIZE=original
+- ALBUM_IMAGE_TYPES=Cover,Disc
+- ALBUM_IMAGES=all
 
 The Lidarr integration is on when it has both a URL and an API key, and Fanart is on when it has a key. There is no switch: to turn one
 off, remove its key (in the UI, then restart the server) or take the variable out of your compose file. A value set in the environment
@@ -333,6 +336,10 @@ if not found will attempt to download from the source
 ### CoverArtArchive.org
 
 Pulls album cover artwork from `https://coverartarchive.org`
+
+Covers are fetched at their original size, which can be several megabytes. To fetch a smaller copy, set
+`CAA_COVER_SIZE` (or `providers.coverartarchive.size` in `config.yml`) to `250`, `500` or `1200`, the sizes the archive
+keeps ready-made. An image the archive has no copy of at that size is fetched at its original size.
 
 ### Deezer.com
 
@@ -350,6 +357,16 @@ environment:
 ```
 
 Get a key: `https://fanart.tv/get-an-api-key`
+
+### Which album images are fetched
+
+- `ALBUM_IMAGE_TYPES` (`images.albumTypes` in `config.yml`): `Cover,Disc` (the default) fetches the cover and the disc
+  art, `Cover` the cover alone.
+- `ALBUM_IMAGES` (`images.albums` in `config.yml`): `all` (the default) fetches images for every album of an artist in
+  Lidarr; `wanted` only for the albums Lidarr monitors or has files for. `wanted` needs the Lidarr integration; if
+  Lidarr can't be reached, no album images are fetched until it can.
+
+A value set in the environment wins over the one in `config.yml`.
 
 ## Custom MusicBrainz Server
 

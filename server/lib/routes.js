@@ -246,7 +246,8 @@ router.get('/album/:mbid', async (req, res, next) => {
     if ((await backgroundJobQueue.albumsNeedingWiki([mbid])).length > 0) {
       await backgroundJobQueue.queueJob('fetch_album_wiki', 'release_group', mbid, 1);
     }
-    if (backgroundJobQueue.hasAlbumImageProvider() && (await backgroundJobQueue.albumsNeedingImages([mbid])).length > 0) {
+    if (backgroundJobQueue.hasAlbumImageProvider() && (await backgroundJobQueue.albumsNeedingImages([mbid])).length > 0
+        && await require('./artwork').albumWanted(mbid)) {  // images.albums / ALBUM_IMAGES
       await backgroundJobQueue.queueJob('fetch_album_images', 'release_group', mbid, 1);
     }
 
