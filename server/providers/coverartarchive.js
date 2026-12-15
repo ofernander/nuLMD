@@ -1,5 +1,6 @@
 const BaseProvider = require('./base');
 const { logger } = require('../lib/logger');
+const artwork = require('../lib/artwork');
 
 class CoverArtArchiveProvider extends BaseProvider {
   static capabilities = { artistImages: false, albumImages: true };
@@ -63,7 +64,7 @@ class CoverArtArchiveProvider extends BaseProvider {
    * @returns {Array} - one image object with {CoverType, Url, Provider}
    */
   directCover(mbid) {
-    return [{ CoverType: 'Cover', Url: `https://coverartarchive.org/release-group/${mbid}/front`, Provider: 'coverartarchive' }];
+    return [{ CoverType: 'Cover', Url: artwork.caaCoverUrl(mbid), Provider: 'coverartarchive' }];
   }
 
   extractImages(images) {
@@ -73,7 +74,7 @@ class CoverArtArchiveProvider extends BaseProvider {
     // We need to map their types to Lidarr's CoverType values
     for (const image of images) {
       const types = image.types || [];
-      const url = image.image; // Full resolution image URL
+      const url = artwork.caaImageUrl(image); // The configured size (CAA_COVER_SIZE), else full resolution
 
       // Cover Art Archive occasionally returns an entry with no usable image
       // URL — skip it rather than emitting a blank-URL cover.
