@@ -93,11 +93,15 @@ class LidarrFormatter {
   // Pad partial MB dates (YYYY, YYYY-MM) to full YYYY-MM-DD — matches what the store
   // path writes to the DATE column. Lidarr deserializes releasedate as DateTime and
   // rejects a partial like "2010", which fails the whole search response.
+  // MusicBrainz also has dates with an unknown part ("2002-??-10"), which Lidarr rejects too:
+  // keep the known leading parts and pad the rest. A date with no known year is the placeholder.
   _fullReleaseDate(d) {
     if (!d) return '0001-01-01';
     const s = String(d).split('T')[0];
-    if (/^\d{4}$/.test(s)) return `${s}-01-01`;
-    if (/^\d{4}-\d{2}$/.test(s)) return `${s}-01`;
+    const m = /^(\d{4}|\?{4})(?:-(\d{2}|\?{2}))?(?:-(\d{2}|\?{2}))?$/.exec(s);
+    if (!m || m[1] === '????') return '0001-01-01';
+    if (!m[2] || m[2] === '??') return `${m[1]}-01-01`;
+    if (!m[3] || m[3] === '??') return `${m[1]}-${m[2]}-01`;
     return s;
   }
 
