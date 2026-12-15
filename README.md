@@ -317,6 +317,7 @@ Change `POSTGRES_DB` to a new name and start v5. It creates the database and set
 - MUSICBRAINZ_URL=
 - MUSICBRAINZ_RATE_LIMIT=
 - MUSICBRAINZ_SOURCES=
+- CATALOG_MAX_GROUPS=2000
 - LMD_UPSTREAMS=
 - WS2_API_KEY=
 - FANART_API_KEY=
@@ -324,6 +325,9 @@ Change `POSTGRES_DB` to a new name and start v5. It creates the database and set
 The Lidarr integration is on when it has both a URL and an API key, and Fanart is on when it has a key. There is no switch: to turn one
 off, remove its key (in the UI, then restart the server) or take the variable out of your compose file. A value set in the environment
 always wins over the one saved in the UI, and the UI shows such a field as read-only.
+
+`CATALOG_MAX_GROUPS` is the most release groups an artist may have for nuLMD to fetch its catalog. An artist with more is
+skipped, and not tried again for a day. Raise it if an artist you follow has a very large discography.
 
 ## Image Caching
 
