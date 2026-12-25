@@ -508,12 +508,18 @@ class BackgroundJobQueue {
           END,
           error_message = $2
       WHERE id = $1
-      RETURNING status, attempts, max_attempts
+      RETURNING status, attempts, max_attempts, job_type, entity_mbid
     `, [jobId, errorMessage, COOL_OFF_SECONDS]);
 
     const job = result.rows[0];
     if (job.status === 'failed') {
       logger.error(`Job ${jobId} failed permanently after ${job.attempts}/${job.max_attempts} attempts: ${errorMessage}`);
+      // An image lookup that ran out of attempts is recorded as checked, or the artist would stay due on every request
+      // and each catalog run would queue it again. A manual refresh looks it up again.
+      if (job.job_type === 'fetch_artist_images' || job.job_type === 'fetch_album_images') {
+        const table = job.job_type === 'fetch_artist_images' ? 'artists' : 'release_groups';
+        await database.query(`UPDATE ${table} SET images_checked_at = NOW() WHERE mbid = $1`, [job.entity_mbid]);
+      }
     } else {
       logger.warn(`Job ${jobId} failed (attempt ${job.attempts}/${job.max_attempts}), will retry: ${errorMessage}`);
     }
@@ -998,18 +1004,16 @@ class BackgroundJobQueue {
   }
 
   /**
-   * End of an image lookup. When every provider answered, that is recorded on the row, so the next refresh does not ask
-   * again for what they do not have. If a provider failed in a way worth retrying (network, 429, 5xx) while types are
-   * still missing, the job fails and is retried after a pause; any other failure just leaves the lookup unrecorded.
+   * End of an image lookup. If a provider failed in a way worth retrying (network, 429, 5xx) while types are still
+   * missing, the job fails and is retried after a pause (failJob records the check once the attempts run out). Otherwise
+   * the lookup is recorded on the row, so the next refresh does not ask again for what the providers do not have. That
+   * includes a failure retrying won't fix (a bad key): asking again would fail the same way on every request.
    */
   async _recordImageCheck(table, mbid, errors, missing) {
-    if (errors.length === 0) {
-      await database.query(`UPDATE ${table === 'artists' ? 'artists' : 'release_groups'} SET images_checked_at = NOW() WHERE mbid = $1`, [mbid]);
-      return;
-    }
     if (missing > 0 && errors.some(err => BaseProvider.isRetryableError(err))) {
       throw new Error(`image provider failed: ${errors.map(err => err.message).join('; ')}`);
     }
+    await database.query(`UPDATE ${table === 'artists' ? 'artists' : 'release_groups'} SET images_checked_at = NOW() WHERE mbid = $1`, [mbid]);
   }
 
   async _fetchAlbumImages(mbid, force = false) {
