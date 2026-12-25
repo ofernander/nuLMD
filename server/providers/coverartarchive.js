@@ -1,5 +1,6 @@
 const BaseProvider = require('./base');
 const { logger } = require('../lib/logger');
+const artwork = require('../lib/artwork');
 
 class CoverArtArchiveProvider extends BaseProvider {
   static capabilities = { artistImages: false, albumImages: true };
@@ -59,11 +60,13 @@ class CoverArtArchiveProvider extends BaseProvider {
   /**
    * The front cover of a release group, without asking the archive anything: its own address for the group's front image
    * (it redirects to the file). Only for a group MusicBrainz says has a front image; a group without one answers 404.
+   * With CAA_COVER_SIZE set the address is the sized one, which can redirect to a file the archive does not have; the
+   * image downloader then falls back to the original (see caaOriginalUrl).
    * @param {string} mbid - MusicBrainz release group ID
    * @returns {Array} - one image object with {CoverType, Url, Provider}
    */
   directCover(mbid) {
-    return [{ CoverType: 'Cover', Url: `https://coverartarchive.org/release-group/${mbid}/front`, Provider: 'coverartarchive' }];
+    return [{ CoverType: 'Cover', Url: artwork.caaCoverUrl(mbid), Provider: 'coverartarchive' }];
   }
 
   extractImages(images) {
@@ -73,7 +76,7 @@ class CoverArtArchiveProvider extends BaseProvider {
     // We need to map their types to Lidarr's CoverType values
     for (const image of images) {
       const types = image.types || [];
-      const url = image.image; // Full resolution image URL
+      const url = artwork.caaImageUrl(image); // The configured size (CAA_COVER_SIZE), else full resolution
 
       // Cover Art Archive occasionally returns an entry with no usable image
       // URL — skip it rather than emitting a blank-URL cover.

@@ -4,6 +4,7 @@ const path = require('path');
 const database = require('../sql/database');
 const { logger } = require('./logger');
 const { USER_AGENT } = require('./userAgent');
+const { caaOriginalUrl } = require('./artwork');
 
 // A download that failed is tried again by the download queue this many times in all (an hour apart)
 const MAX_AUTO_RETRIES = 3;
@@ -76,6 +77,13 @@ class ImageDownloader {
       };
       
     } catch (error) {
+      // A sized Cover Art Archive address (CAA_COVER_SIZE) redirects to a file the archive may not have: use the original
+      const original = error.response && error.response.status === 404 ? caaOriginalUrl(url) : null;
+      if (original) {
+        logger.warn(`Download failed with status 404, trying the original size: ${url}`);
+        return this.downloadImage({ ...imageRecord, url: original });
+      }
+
       // Log detailed error for debugging
       if (error.response) {
         logger.debug(`Error response status: ${error.response.status}`);
