@@ -25,6 +25,9 @@ class LidarrClient {
     // MBID → Lidarr integer ID cache
     this.artistMap = new Map();
     this.lastMapRefresh = null;
+
+    // MBID → { at, wanted }: the albums Lidarr wants for an artist, kept a minute (see wantedAlbumIds)
+    this.wantedCache = new Map();
     this.mapRefreshInterval = 30 * 60 * 1000; // 30 minutes
 
     // Live reachability, updated by every probe (testConnection). null = never probed.
@@ -179,6 +182,44 @@ class LidarrClient {
     } catch (error) {
       const msg = this._formatError(error);
       logger.error(`Lidarr-Client: failed to fetch albums: ${msg}`);
+      return { ids: new Set(), reachable: false };
+    }
+  }
+
+  /**
+   * The release groups Lidarr wants for an artist: its albums that are monitored or have track files. Not reachable
+   * when Lidarr cannot be asked; an artist not in Lidarr wants nothing.
+   *
+   * `noAlbums` is true when Lidarr has the artist (or does not yet) but lists no albums for it. Lidarr creates an
+   * artist's albums when its refresh finishes, so for an artist just added that is "not known yet", not "none wanted".
+   * It is never cached: the answer is expected to change within seconds. An answer that lists albums is kept a minute
+   * per artist, because Lidarr asks for every album of an artist it refreshes.
+   * @param {string} artistMbid - MusicBrainz artist ID
+   * @returns {Promise<{ids: Set<string>, reachable: boolean, noAlbums?: boolean}>}
+   */
+  async wantedAlbumIds(artistMbid) {
+    if (!this.client) return { ids: new Set(), reachable: false };
+    const hit = this.wantedCache.get(artistMbid);
+    if (hit && Date.now() - hit.at < 60 * 1000) return hit.wanted;
+    let entry = this._isMapStale() ? null : this.artistMap.get(artistMbid);
+    if (!entry) {
+      const { reachable } = await this.refreshArtistMap();
+      if (!reachable) return { ids: new Set(), reachable: false };
+      entry = this.artistMap.get(artistMbid);
+    }
+    if (!entry) return { ids: new Set(), reachable: true, noAlbums: true };
+    try {
+      const response = await this.client.get('/album', { params: { artistId: entry.id } });
+      const albums = response.data || [];
+      if (albums.length === 0) return { ids: new Set(), reachable: true, noAlbums: true };
+      const ids = new Set(albums
+        .filter(album => album.monitored || (album.statistics && album.statistics.trackFileCount > 0))
+        .map(album => album.foreignAlbumId).filter(Boolean));
+      const wanted = { ids, reachable: true };
+      this.wantedCache.set(artistMbid, { at: Date.now(), wanted });
+      return wanted;
+    } catch (error) {
+      logger.error(`Lidarr-Client: failed to fetch the albums of artist ${artistMbid}: ${this._formatError(error)}`);
       return { ids: new Set(), reachable: false };
     }
   }

@@ -627,7 +627,8 @@ class ArtistService {
   /**
    * An artist that is in Lidarr but whose covers were never looked up (its catalog was fetched while it was only a
    * preview, and images are fetched only for artists in Lidarr). False when the integration is off (nothing was held
-   * back), when Lidarr cannot say, or once the artist and its albums have been looked up.
+   * back), when Lidarr cannot say, or once the artist and its albums have been looked up. With images.albums "wanted"
+   * and an artist for which Lidarr lists no albums yet, it stays true for a few requests (see artwork.mayRecheck).
    */
   async imagesDue(mbid) {
     if (!lidarrClient.enabled) return false;
@@ -635,7 +636,13 @@ class ArtistService {
     if ((await lidarrClient.isInLidarr(mbid)) !== true) return false;
     if (backgroundJobQueue.hasArtistImageProvider() && await backgroundJobQueue.artistNeedsImages(mbid)) return true;
     if (!backgroundJobQueue.hasAlbumImageProvider()) return false;
-    return (await backgroundJobQueue.albumsNeedingImages(await this.getArtistReleaseGroups(mbid))).length > 0;
+    const artwork = require('./artwork');
+    const releaseGroups = await this.getArtistReleaseGroups(mbid);
+    const { groups, undecided } = await artwork.wantedCandidates(mbid, releaseGroups);
+    if ((await backgroundJobQueue.albumsNeedingImages(groups)).length > 0) return true;
+    // Lidarr has not listed the artist's albums yet (images.albums "wanted"): the covers are still owed, so ask for
+    // another look at the next request, a few times at most
+    return undecided && artwork.mayRecheck(mbid) && (await backgroundJobQueue.albumsNeedingImages(releaseGroups)).length > 0;
   }
 
   /**
