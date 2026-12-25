@@ -3,6 +3,23 @@ const { logger } = require('../lib/logger');
 const { logConnection, settleCall } = require('../lib/request');
 const { USER_AGENT } = require('../lib/userAgent');
 
+// A transient failure (no answer, timeout, 429, 5xx) is rethrown with a message isRetryableError recognises, so the image
+// job fails and is retried. Anything else (bad key, 4xx) is rethrown as it is: retrying will not change it.
+function asRetryable(error) {
+  const status = error.response && error.response.status;
+  let message = null;
+  if (status === 429) message = 'Fanart: Rate limit exceeded';
+  else if (status >= 500) message = `Fanart: Service unavailable (${status})`;
+  else if (!error.response && error.request) {
+    message = error.code === 'ECONNRESET' ? 'Fanart: Connection reset by server' : `Fanart: Service unavailable (${error.code || 'UNKNOWN'})`;
+  }
+  if (!message) return error;
+  const retryable = new Error(message);
+  retryable.status = status;
+  retryable.code = error.code;
+  return retryable;
+}
+
 class FanartProvider {
   static capabilities = { artistImages: true, albumImages: false };
 
@@ -102,7 +119,7 @@ class FanartProvider {
       }
       
       logger.error(`Fanart.tv API error for artist ${mbid}:`, error.message);
-      throw error;
+      throw asRetryable(error);
     }
   }
 
@@ -160,7 +177,7 @@ class FanartProvider {
       }
       
       logger.error(`Fanart.tv API error for album ${mbid}:`, error.message);
-      throw error;
+      throw asRetryable(error);
     }
   }
 }
