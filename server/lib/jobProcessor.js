@@ -164,9 +164,7 @@ async function fetchArtistAlbums(job) {
   const inLidarr = !lidarrClient.enabled || (await lidarrClient.isInLidarr(artistMbid)) === true;
   if (!inLidarr) logger.info(`fetchArtistAlbums: artist ${artistMbid} is not in Lidarr, no images fetched`);
   const imagesWanted = inLidarr && !skipAlbumImages && backgroundJobQueue.hasAlbumImageProvider();
-  // images.albums / ALBUM_IMAGES: with "wanted", only the albums Lidarr wants for this artist (none when Lidarr cannot say)
-  const imageCandidates = imagesWanted ? await require('./artwork').wantedReleaseGroups(artistMbid, releaseGroups) : [];
-  const imagesNeeded = new Set(forceRefresh ? imageCandidates : await backgroundJobQueue.albumsNeedingImages(imageCandidates));
+  const imagesNeeded = new Set(!imagesWanted ? [] : forceRefresh ? releaseGroups : await backgroundJobQueue.albumsNeedingImages(releaseGroups));
 
   for (const rgMbid of releaseGroups) {
     if (!wikiNeeded.has(rgMbid) && !imagesNeeded.has(rgMbid)) continue;

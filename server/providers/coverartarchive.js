@@ -60,6 +60,8 @@ class CoverArtArchiveProvider extends BaseProvider {
   /**
    * The front cover of a release group, without asking the archive anything: its own address for the group's front image
    * (it redirects to the file). Only for a group MusicBrainz says has a front image; a group without one answers 404.
+   * With CAA_COVER_SIZE set the address is the sized one, which can redirect to a file the archive does not have; the
+   * image downloader then falls back to the original (see caaOriginalUrl).
    * @param {string} mbid - MusicBrainz release group ID
    * @returns {Array} - one image object with {CoverType, Url, Provider}
    */

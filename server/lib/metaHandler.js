@@ -635,8 +635,7 @@ class ArtistService {
     if ((await lidarrClient.isInLidarr(mbid)) !== true) return false;
     if (backgroundJobQueue.hasArtistImageProvider() && await backgroundJobQueue.artistNeedsImages(mbid)) return true;
     if (!backgroundJobQueue.hasAlbumImageProvider()) return false;
-    const candidates = await require('./artwork').wantedReleaseGroups(mbid, await this.getArtistReleaseGroups(mbid));
-    return (await backgroundJobQueue.albumsNeedingImages(candidates)).length > 0;
+    return (await backgroundJobQueue.albumsNeedingImages(await this.getArtistReleaseGroups(mbid))).length > 0;
   }
 
   /**
