@@ -357,6 +357,9 @@ Get a key: `https://fanart.tv/get-an-api-key`
 `ALBUM_IMAGE_TYPES` (`images.albumTypes` in `config.yml`): `Cover,Disc` (the default) fetches the cover and the disc
 art, `Cover` the cover alone. A value set in the environment wins over the one in `config.yml`.
 
+Switching back from `Cover` to `Cover,Disc` does not fetch disc art for albums already looked up: refresh their
+images by hand to get it.
+
 ## Custom MusicBrainz Server
 
 Enter URL of local MB host. Typically `http://localhost:5000`
