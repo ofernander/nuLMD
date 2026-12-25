@@ -19,6 +19,24 @@ const blocklist = require('./blocklist');
  * imageDownloadQueue remains separate — it downloads URLs already stored in the images table.
  */
 
+// images.albumTypes in config.yml, or ALBUM_IMAGE_TYPES (comma-separated; an empty variable counts as unset): which
+// album image types are fetched. Cover and Disc (the default), or Cover alone to skip disc art.
+const ALBUM_TYPES = ['Cover', 'Disc'];
+let warnedAlbumTypes = false;
+function albumImageTypes() {
+  const fromEnv = String(process.env.ALBUM_IMAGE_TYPES ?? '').trim();
+  const value = fromEnv || config.get('images.albumTypes', null);
+  if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) return [...ALBUM_TYPES];
+  const listed = (Array.isArray(value) ? value : String(value).split(',')).map(t => String(t).trim()).filter(Boolean);
+  const known = ALBUM_TYPES.filter(t => listed.includes(t));
+  if (known.length === 0) {
+    if (!warnedAlbumTypes) logger.warn(`Album image types "${listed.join(',')}" name none of ${ALBUM_TYPES.join(', ')}; using both`);
+    warnedAlbumTypes = true;
+    return [...ALBUM_TYPES];
+  }
+  return known;
+}
+
 const MB_JOB_TYPES = [
   'fetch_artist_albums',
   'fetch_album_full'
@@ -1030,7 +1048,7 @@ class BackgroundJobQueue {
     );
     const existingTypes = new Set(existing.rows.map(r => r.cover_type));
 
-    const ALBUM_IMAGE_TYPES = ['Cover', 'Disc'];
+    const ALBUM_IMAGE_TYPES = albumImageTypes();
     // Provider fallback order: Fanart > CAA > Deezer
     // For each type, try providers in order, stop at first hit
     const providers = [
@@ -1223,3 +1241,4 @@ class BackgroundJobQueue {
 }
 
 module.exports = new BackgroundJobQueue();
+module.exports.albumImageTypes = albumImageTypes;  // for tests

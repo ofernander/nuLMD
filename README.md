@@ -320,6 +320,7 @@ Change `POSTGRES_DB` to a new name and start v5. It creates the database and set
 - LMD_UPSTREAMS=
 - WS2_API_KEY=
 - FANART_API_KEY=
+- ALBUM_IMAGE_TYPES=Cover,Disc
 
 The Lidarr integration is on when it has both a URL and an API key, and Fanart is on when it has a key. There is no switch: to turn one
 off, remove its key (in the UI, then restart the server) or take the variable out of your compose file. A value set in the environment
@@ -350,6 +351,14 @@ environment:
 ```
 
 Get a key: `https://fanart.tv/get-an-api-key`
+
+### Which album image types are fetched
+
+`ALBUM_IMAGE_TYPES` (`images.albumTypes` in `config.yml`): `Cover,Disc` (the default) fetches the cover and the disc
+art, `Cover` the cover alone. A value set in the environment wins over the one in `config.yml`.
+
+Switching back from `Cover` to `Cover,Disc` does not fetch disc art for albums already looked up: refresh their
+images by hand to get it.
 
 ## Custom MusicBrainz Server
 
