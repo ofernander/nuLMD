@@ -15,6 +15,46 @@ function isRetryableError(error) {
   ));
 }
 
+// How long a 429 or 503 asks to be left alone.
+// Retry-After is seconds or an HTTP date; no usable value gives null. Capped, so one odd header cannot park a request.
+const MAX_RETRY_AFTER_MS = 120 * 1000;
+function retryAfterMsOf(headers, now = Date.now()) {
+  if (!headers) return null;
+  const raw = typeof headers.get === 'function' ? headers.get('retry-after') : headers['retry-after'];
+  const value = raw === undefined || raw === null ? '' : String(raw).trim();
+  if (!value) return null;
+  let ms;
+  if (/^\d+$/.test(value)) {
+    ms = Number(value) * 1000;
+  } else {
+    // a date has letters ("Sat, 12 Dec ..."); Date.parse would read "-5" as a year
+    const at = /[a-z]/i.test(value) ? Date.parse(value) : NaN;
+    if (Number.isNaN(at)) return null;
+    ms = at - now;
+  }
+  return Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS);
+}
+
+// The wait after a 429 or 503: 5 s, 10 s, 20 s ... capped at 60 s, plus up to a quarter more so callers do not retry in step.
+// A request can ask for a shorter one (busyStartMs, busyMaxMs): searches do, because someone is waiting.
+const BUSY_BACKOFF_MS = 5000;
+const BUSY_MAX_BACKOFF_MS = 60 * 1000;
+function busyBackoffMs(attempt, startMs = BUSY_BACKOFF_MS, maxMs = BUSY_MAX_BACKOFF_MS) {
+  const base = Math.min(startMs * 2 ** (attempt - 1), maxMs);
+  return Math.min(base + Math.floor(Math.random() * (base / 4)), maxMs);
+}
+
+// How long to wait before the next try after this error: a number of ms, null to give up now, or undefined when this
+// is not a busy 429/503 on a request that opted in (retryOpts.busyBackoff), so the caller keeps its own backoff.
+// The wait is the backoff or Retry-After, whichever is longer. A request with a total budget (retryOpts.maxWaitMs)
+// gives up when the wait would not fit in what is left of it, `waitedMs` being what it has waited already.
+function busyWaitMs(error, attempt, retryOpts, waitedMs = 0) {
+  if (!retryOpts.busyBackoff || (error.status !== 503 && error.status !== 429)) return undefined;
+  const wait = Math.max(error.retryAfterMs || 0, busyBackoffMs(attempt, retryOpts.busyStartMs, retryOpts.busyMaxMs));
+  if (retryOpts.maxWaitMs && waitedMs + wait > retryOpts.maxWaitMs) return null;
+  return wait;
+}
+
 // MusicBrainz's own explanation of a failed request, from a parsed reply or from the raw text (JSON or XML)
 function upstreamMessageOf(data) {
   if (data && typeof data === 'object') return data.error;
@@ -129,6 +169,7 @@ class BaseProvider {
         const err = new Error(message);
         err.status = error.response.status;
         err.upstreamMessage = upstreamMessageOf(error.response.data);
+        err.retryAfterMs = retryAfterMsOf(error.response.headers);
         return err;
       };
 
@@ -180,6 +221,7 @@ class BaseProvider {
     const maxBackoffMs = retryOpts.maxBackoffMs || Infinity;
     const jitterMs = retryOpts.jitterMs || 0;
     let lastError;
+    let waitedMs = 0;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         if (attempt > 1) {
@@ -195,7 +237,16 @@ class BaseProvider {
         const isRetryable = isRetryableError(error);
         if (isRetryable && attempt < maxRetries) {
           const capped = Math.min(attempt * backoffMs, maxBackoffMs);
-          const backoff = capped + Math.floor(Math.random() * jitterMs);
+          let backoff = capped + Math.floor(Math.random() * jitterMs);
+          // A 429/503 on a request that opted in (retryOpts.busyBackoff) waits by busyWaitMs; other errors keep the
+          // caller's backoff above.
+          const busy = busyWaitMs(error, attempt, retryOpts, waitedMs);
+          if (busy === null) {
+            logger.warn(`${this.name}: Request failed for ${cacheKey}: ${error.message} - the wait would pass the ${retryOpts.maxWaitMs / 1000}s limit, giving up`);
+            throw error;
+          }
+          if (busy !== undefined) backoff = busy;
+          waitedMs += backoff;
           logger.warn(`${this.name}: Request failed (attempt ${attempt}/${maxRetries}): ${error.message} - will retry in ${(backoff / 1000).toFixed(1)}s`);
           await new Promise(resolve => setTimeout(resolve, backoff));
         } else if (!isRetryable) {
@@ -234,5 +285,8 @@ class BaseProvider {
 
 BaseProvider.isRetryableError = isRetryableError;
 BaseProvider.upstreamMessageOf = upstreamMessageOf;
+BaseProvider.retryAfterMsOf = retryAfterMsOf;
+BaseProvider.busyBackoffMs = busyBackoffMs;
+BaseProvider.busyWaitMs = busyWaitMs;
 
 module.exports = BaseProvider;

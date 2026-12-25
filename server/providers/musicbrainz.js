@@ -2,26 +2,24 @@ const BaseProvider = require('./base');
 const { logger } = require('../lib/logger');
 const { INC } = require('../lib/mbRequests');
 
-// Retry budgets per operation. Search rides out MB's intermittent 503s: up to 10 tries,
-// backoff capped at 3s + jitter (rate limiter already spaces requests 2s).
-const SEARCH_RETRY = { maxRetries: 10, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 1000 };
-const DEFAULT_RETRY = { maxRetries: 10, backoffMs: 3000 };
+// Retry budgets per operation: 4 tries for every kind of request. A 429/503 (MusicBrainz is busy) waits for Retry-After
+// or backs off from 5 s, doubling (busyBackoff, see base.js); other transient errors use the backoff given here.
+// A search has someone waiting (Lidarr, or a client of /ws/2), so it gets a short busy backoff (1 s, 2 s, 3 s) and a
+// limit of 8 s on all its waiting together: a Retry-After that does not fit in what is left of it ends the search.
+const BUSY = { busyBackoff: true };
+const SEARCH_BUSY = { ...BUSY, busyStartMs: 1000, busyMaxMs: 3000, maxWaitMs: 8000 };
+const SEARCH_RETRY = { ...SEARCH_BUSY, maxRetries: 4, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 1000 };
+const DEFAULT_RETRY = { ...BUSY, maxRetries: 4, backoffMs: 3000 };
 // A page of a bulk browse is heavy (up to 100 releases with their tracklists). It gets its own timeout, and when a
 // page fails (timeout, 5xx) the next try asks for half as many items instead of repeating the request that just
 // failed. Paging follows what comes back, so a smaller page only costs more calls.
 const PAGE_TIMEOUT_MS = 30000;
 const PAGE_SIZE = 100;
 const MIN_PAGE_SIZE = 10;
-const PAGE_RETRY = { maxRetries: 2, backoffMs: 3000 };
-// A search from a client of /ws/2: ride out a busy spell briefly (4 real tries, a few seconds of backoff), but don't
-// leave the client waiting minutes. Two places apply it, because the pool counts differently from the provider:
-//  - WS2_SEARCH_TRY: the provider's own retry, used when there is a single source (the pool steps aside then)
-//  - WS2_SEARCH_RETRY: the pool's profile. It counts every failed try AND every "all sources tried, wait and go
-//    again" step, so it is twice the tries to mean the same thing. (With one MusicBrainz source the pool's circuit
-//    breaker, which rests a source after 3 failures in a row, ends the tries sooner: a search gets 3 there.)
-const WS2_SEARCH_TRIES = 4;
-const WS2_SEARCH_TRY = { maxRetries: WS2_SEARCH_TRIES, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 500 };
-const WS2_SEARCH_RETRY = { ...WS2_SEARCH_TRY, maxRetries: WS2_SEARCH_TRIES * 2 };
+const PAGE_RETRY = { ...BUSY, maxRetries: 2, backoffMs: 3000 };
+// A search from a client of /ws/2: the same short budget as a Lidarr search. The provider uses it for its own retry
+// when there is a single source, and the source pool uses it between rounds when there are several.
+const WS2_SEARCH_RETRY = { ...SEARCH_BUSY, maxRetries: 4, backoffMs: 1000, maxBackoffMs: 3000, jitterMs: 500 };
 
 class MusicBrainzProvider extends BaseProvider {
   // Retry profile for an operation; the source pool reuses this to retry across sources.
@@ -213,7 +211,7 @@ class MusicBrainzProvider extends BaseProvider {
   // Same request, for a search: its own name so the source pool uses the shorter search retry profile,
   // and the short retry for the single-source case
   async getSearch(path, params = {}, opts = {}) {
-    return this.getRaw(path, params, { ...opts, retry: WS2_SEARCH_TRY });
+    return this.getRaw(path, params, { ...opts, retry: WS2_SEARCH_RETRY });
   }
 
   async getRecording(mbid) {
