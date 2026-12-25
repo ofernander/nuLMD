@@ -1030,7 +1030,7 @@ class BackgroundJobQueue {
     );
     const existingTypes = new Set(existing.rows.map(r => r.cover_type));
 
-    const ALBUM_IMAGE_TYPES = require('./artwork').albumImageTypes();  // images.albumTypes / ALBUM_IMAGE_TYPES
+    const ALBUM_IMAGE_TYPES = ['Cover', 'Disc'];
     // Provider fallback order: Fanart > CAA > Deezer
     // For each type, try providers in order, stop at first hit
     const providers = [

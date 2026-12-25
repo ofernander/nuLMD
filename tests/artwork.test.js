@@ -1,4 +1,4 @@
-// The album image settings: which image types are fetched, and which albums get images
+// ALBUM_IMAGES / images.albums: which albums get images
 jest.mock('../server/lib/logger', () => ({ logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('../server/sql/database', () => ({ query: jest.fn() }));
 
@@ -7,7 +7,7 @@ const artwork = require('../server/lib/artwork');
 const lidarrClient = require('../server/lib/lidarrClient');
 const database = require('../server/sql/database');
 
-const ENV = ['ALBUM_IMAGE_TYPES', 'ALBUM_IMAGES'];
+const ENV = ['ALBUM_IMAGES'];
 
 beforeEach(() => {
   for (const name of ENV) delete process.env[name];
@@ -20,25 +20,6 @@ beforeEach(() => {
   lidarrClient.wantedCache.clear();
   database.query.mockReset();
   jest.restoreAllMocks();
-});
-
-test('album types Cover fetches no disc image', async () => {
-  process.env.ALBUM_IMAGE_TYPES = 'Cover';
-  expect(artwork.albumImageTypes()).toEqual(['Cover']);
-  const backgroundJobQueue = require('../server/lib/backgroundJobQueue');
-  const { registry } = require('../server/lib/providerRegistry');
-  const provider = {
-    name: 'deezer',
-    getAlbumImages: jest.fn(async () => [{ CoverType: 'Cover', Url: 'c' }, { CoverType: 'Disc', Url: 'd' }])
-  };
-  jest.spyOn(registry, 'getProvider').mockImplementation(name => (name === 'deezer' ? provider : null));
-  const stored = jest.spyOn(backgroundJobQueue, '_storeImageUrls').mockResolvedValue();
-  jest.spyOn(backgroundJobQueue, '_recordImageCheck').mockResolvedValue();
-  database.query.mockImplementation(async sql => (sql.includes('rg.title') ? { rows: [{ title: 'T' }] } : { rows: [] }));
-
-  await backgroundJobQueue._fetchAlbumImages('rg-1', true);
-
-  expect(stored.mock.calls.map(c => c[2][0].CoverType)).toEqual(['Cover']);
 });
 
 test('albums wanted keeps only monitored or owned release groups', async () => {
@@ -72,20 +53,15 @@ test('albums all ignores Lidarr', async () => {
   expect(lidarrClient.client.get).not.toHaveBeenCalled();
 });
 
-test('each environment variable overrides its config.yml key', () => {
-  config.config = { images: { albumTypes: ['Cover'], albums: 'wanted' } };
-  expect([artwork.albumImageTypes(), artwork.albumImagesMode()]).toEqual([['Cover'], 'wanted']);
-
-  Object.assign(process.env, { ALBUM_IMAGE_TYPES: 'Cover,Disc', ALBUM_IMAGES: 'all' });
-  expect([artwork.albumImageTypes(), artwork.albumImagesMode()]).toEqual([['Cover', 'Disc'], 'all']);
-
-  // an empty variable counts as unset
-  Object.assign(process.env, { ALBUM_IMAGE_TYPES: ' ', ALBUM_IMAGES: '' });
-  expect([artwork.albumImageTypes(), artwork.albumImagesMode()]).toEqual([['Cover'], 'wanted']);
-
-  // and with neither, the defaults
+test('the environment variable overrides config.yml, and an empty one counts as unset', () => {
+  config.config = { images: { albums: 'wanted' } };
+  expect(artwork.albumImagesMode()).toBe('wanted');
+  process.env.ALBUM_IMAGES = 'all';
+  expect(artwork.albumImagesMode()).toBe('all');
+  process.env.ALBUM_IMAGES = '';
+  expect(artwork.albumImagesMode()).toBe('wanted');
   config.config = {};
-  expect([artwork.albumImageTypes(), artwork.albumImagesMode()]).toEqual([['Cover', 'Disc'], 'all']);
+  expect(artwork.albumImagesMode()).toBe('all');
 });
 
 test('imagesDue with albums wanted is true only for a wanted album without a cover', async () => {

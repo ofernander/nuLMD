@@ -1,9 +1,8 @@
 /**
  * Which album artwork is fetched.
  *
- * Two settings, each a config.yml key that an environment variable overrides (an empty variable counts as unset).
+ * One setting, a config.yml key that an environment variable overrides (an empty variable counts as unset).
  * Unset, nothing changes:
- *   images.albumTypes               ALBUM_IMAGE_TYPES  [Cover, Disc] (default) or [Cover]; comma-separated in the env
  *   images.albums                   ALBUM_IMAGES       all (default), or wanted: only the albums Lidarr has for the
  *                                                      artist that are monitored or have track files
  *
@@ -15,8 +14,6 @@
  */
 const config = require('./config');
 const { logger } = require('./logger');
-
-const ALBUM_TYPES = ['Cover', 'Disc'];
 
 const warned = new Set();
 function warnOnce(message) {
@@ -32,18 +29,6 @@ function setting(envName, key) {
   if (saved === null || saved === undefined) return null;
   if (Array.isArray(saved)) return saved.length ? saved : null;
   return String(saved).trim() || null;
-}
-
-function albumImageTypes() {
-  const value = setting('ALBUM_IMAGE_TYPES', 'images.albumTypes');
-  if (value === null) return [...ALBUM_TYPES];
-  const listed = (Array.isArray(value) ? value : String(value).split(',')).map(t => String(t).trim()).filter(Boolean);
-  const known = ALBUM_TYPES.filter(t => listed.includes(t));
-  if (known.length === 0) {
-    warnOnce(`album image types "${listed.join(',')}" name none of ${ALBUM_TYPES.join(', ')}; using both`);
-    return [...ALBUM_TYPES];
-  }
-  return known;
 }
 
 function albumImagesMode() {
@@ -134,6 +119,6 @@ function _reset() {
 }
 
 module.exports = {
-  albumImageTypes, albumImagesMode, filterWanted, wantedCandidates, wantedReleaseGroups, mayRecheck, albumWanted,
+  albumImagesMode, filterWanted, wantedCandidates, wantedReleaseGroups, mayRecheck, albumWanted,
   _reset
 };

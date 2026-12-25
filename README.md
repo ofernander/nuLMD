@@ -320,7 +320,6 @@ Change `POSTGRES_DB` to a new name and start v5. It creates the database and set
 - LMD_UPSTREAMS=
 - WS2_API_KEY=
 - FANART_API_KEY=
-- ALBUM_IMAGE_TYPES=Cover,Disc
 - ALBUM_IMAGES=all
 
 The Lidarr integration is on when it has both a URL and an API key, and Fanart is on when it has a key. There is no switch: to turn one
@@ -353,18 +352,16 @@ environment:
 
 Get a key: `https://fanart.tv/get-an-api-key`
 
-### Which album images are fetched
+### Which albums get images
 
-- `ALBUM_IMAGE_TYPES` (`images.albumTypes` in `config.yml`): `Cover,Disc` (the default) fetches the cover and the disc
-  art, `Cover` the cover alone.
-- `ALBUM_IMAGES` (`images.albums` in `config.yml`): `all` (the default) fetches images for every album of an artist in
-  Lidarr; `wanted` only for the albums Lidarr monitors or has track files for. `wanted` needs the Lidarr integration; with
-  the integration off it acts as `all`, and if Lidarr can't be reached no album images are fetched until it can.
-  Lidarr creates a new artist's albums only when its refresh finishes, so right after an artist is added it may list
-  none. nuLMD takes that as "not known yet", not as "none wanted": it does not remember the answer, and when Lidarr's
-  next request for the artist arrives it asks again. It does this at most three times in half an hour, so an artist
-  Lidarr never lists albums for is not checked forever. Lidarr's list of albums, once it has one, is kept for a
-  minute per artist.
+`ALBUM_IMAGES` (`images.albums` in `config.yml`): `all` (the default) fetches images for every album of an artist in
+Lidarr; `wanted` only for the albums Lidarr monitors or has track files for. `wanted` needs the Lidarr integration; with
+the integration off it acts as `all`, and if Lidarr can't be reached no album images are fetched until it can.
+Lidarr creates a new artist's albums only when its refresh finishes, so right after an artist is added it may list
+none. nuLMD takes that as "not known yet", not as "none wanted": it does not remember the answer, and when Lidarr's
+next request for the artist arrives it asks again. It does this at most three times in half an hour, so an artist
+Lidarr never lists albums for is not checked forever. Lidarr's list of albums, once it has one, is kept for a
+minute per artist.
 
 A value set in the environment wins over the one in `config.yml`.
 
