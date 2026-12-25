@@ -89,12 +89,15 @@ class PoolSource {
     this.lastSuccessAt = Date.now();
   }
 
-  recordFailure(error) {
+  // `busy`: the source answered 503/429, so it is up and asking us to slow down. That is for the pool's wait between
+  // rounds to handle; it does not count towards opening the circuit, which is for sources that are dead or too slow.
+  recordFailure(error, { busy = false } = {}) {
     this.failed++;
-    this.failures++;
     this.lastError = error.message;
     const wasProbing = this.probing;
     this.probing = false;
+    if (busy) return;
+    this.failures++;
     if (wasProbing || this.failures >= BREAKER_THRESHOLD) {
       this.openUntil = Date.now() + BREAKER_OPEN_MS;
       logger.warn(`Source ${this.id}: circuit open for ${BREAKER_OPEN_MS / 1000}s after ${this.failures} failures (${error.message})`);
@@ -221,33 +224,47 @@ class SourcePool {
       throw err;
     }
 
+    // A try is one round over the sources: each is called at most once, then (if all failed) we wait and go again.
+    // maxRetries counts those rounds, so with several sources a request makes about maxRetries x sources calls.
+    // A round in which no source could be called (every breaker open) is only a wait, not a try; `rounds` stops
+    // those from going on for ever.
     const profile = this.retryProfile(method);
-    const maxAttempts = profile.maxRetries || 10;
-    let attempts = 0;
+    const maxTries = profile.maxRetries || 10;
+    let tries = 0;
+    let rounds = 0;
+    let called = false;   // a source was called in this round
+    let waitedMs = 0;
     let lastError = null;
     let notFoundError = null;
     let tried = new Set();
-    let round = 0;
 
-    while (attempts < maxAttempts) {
+    while (tries < maxTries) {
       const source = this.pick(tried, method, args, types);
 
       if (!source) {
         // Every usable source was tried this round. If they all said 404 (none failed), it's a real not-found.
         if (notFoundError && !lastError) throw notFoundError;
         if (!lastError) lastError = new Error('MusicBrainz: Service unavailable (all sources down)');
-        round++;
-        attempts++; // guarantees termination even when every breaker is open
-        if (attempts >= maxAttempts) break;
-        const capped = Math.min(round * (profile.backoffMs || 3000), profile.maxBackoffMs || Infinity);
-        const wait = capped + Math.floor(Math.random() * (profile.jitterMs || 0));
+        rounds++;
+        if (called) tries++;
+        if (tries >= maxTries || rounds >= maxTries * 2) break;
+        // A busy MusicBrainz (503/429) waits as the provider does for a single source: backoff or Retry-After, within
+        // the profile's limit on total waiting. Other errors wait the profile's own backoff.
+        let wait = BaseProvider.busyWaitMs(lastError, rounds, profile, waitedMs);
+        if (wait === null) break;
+        if (wait === undefined) {
+          const capped = Math.min(rounds * (profile.backoffMs || 3000), profile.maxBackoffMs || Infinity);
+          wait = capped + Math.floor(Math.random() * (profile.jitterMs || 0));
+        }
         logger.warn(`SourcePool: ${method} failed on all sources (${lastError.message}) - retrying in ${(wait / 1000).toFixed(1)}s`);
+        waitedMs += wait;
         await this.sleep(wait);
         tried = new Set();
+        called = false;
         continue;
       }
 
-      attempts++;
+      called = true;
       tried.add(source);
       source.inflight++;
       if (source.breakerState() === 'half-open') source.probing = true;
@@ -274,7 +291,7 @@ class SourcePool {
           throw error; // bad request, auth, etc: another source won't help
         }
         lastError = error;
-        source.recordFailure(error);
+        source.recordFailure(error, { busy: BaseProvider.busyWaitMs(error, 1, profile) !== undefined });
         logger.warn(`SourcePool: ${method} failed on ${source.id}: ${error.message}`);
       } finally {
         source.inflight--;
