@@ -471,3 +471,13 @@ Settings → Metadata Sources → Custom
 URL stand alone - `http://localhost:5001`
 URL with stack - `http://nulmd-server:5001`
 
+### Scheduled refreshes
+
+nuLMD caches selected artists and cannot report every MusicBrainz change since
+a given time. The `/recent/artist` and `/recent/album` endpoints return
+`{"limited":true,"items":[]}` so Lidarr uses its own refresh rules for each
+artist and album. This does not force a full library refresh.
+
+To check both endpoints against a running instance, run
+`node server/scripts/check-recent-feeds.js http://localhost:5001` with Node 18 or later.
+

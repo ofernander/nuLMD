@@ -59,6 +59,12 @@ app.get('/assets/placeholder.png', trackImage);
 app.use(express.static(path.join(__dirname, '../public')));
 
 // Lidarr API Routes (at root level, no /api prefix)
+// A local cache can't provide a complete MusicBrainz change feed. Signal that
+// limitation so Lidarr falls back to its normal per-record refresh policy.
+app.get(['/recent/artist', '/recent/album'], (_req, res) => {
+  res.json({ limited: true, items: [] });
+});
+
 app.get('/artist/:mbid', async (req, res) => {
   try {
     const { mbid } = req.params;
