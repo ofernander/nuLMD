@@ -20,6 +20,8 @@ const { processJob } = require('./lib/jobProcessor');
 const imageDownloadQueue = require('./lib/imageDownloadQueue');
 const lidarrClient = require('./lib/lidarrClient');
 const blocklist = require('./lib/blocklist');
+const fingerprint = require('./lib/fingerprint');
+const services = require('./lib/mbWs/services');
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -59,6 +61,17 @@ app.get('/assets/placeholder.png', trackImage);
 app.use(express.static(path.join(__dirname, '../public')));
 
 // Lidarr API Routes (at root level, no /api prefix)
+app.post('/search/fingerprint', async (req, res, next) => {
+  try {
+    const albums = await fingerprint.search(req.body, {
+      database, blocklist, registry, metaHandler, logger, proxy: services.proxy()
+    });
+    res.json(albums);
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get('/artist/:mbid', async (req, res) => {
   try {
     const { mbid } = req.params;

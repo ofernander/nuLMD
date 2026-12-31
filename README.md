@@ -460,6 +460,16 @@ mb.search_artists("radiohead", limit=3)
 
 On the dashboard, the **Requests** card shows each request with who made it and which API they used, so you can see an app's traffic next to Lidarr's.
 
+## Fingerprint search
+
+Lidarr sends `POST /search/fingerprint` a JSON array of up to 500 MusicBrainz recording IDs after its AcoustID lookup. nuLMD searches cached tracks first and returns an array of albums with releases and tracks. Lidarr decides whether the match is good enough to import.
+
+For IDs absent locally, nuLMD browses the first 100 releases for each of up to six distinct missing recordings, using the MusicBrainz source pool and the existing search cache. Groups matching more distinct recording IDs rank first. At most two groups needing a full fetch and eight albums in total are considered for the response. The search waits up to 25 seconds for remote work. An already started cache fill can finish later. Results are best effort, especially for compilations and widely released recordings.
+
+An empty list or no matches returns `200 []`. Invalid ID lists return 400. If upstream work fails or times out, available candidates are returned, or 503 if none are available.
+
+Run the isolated checks with `node --test server/scripts/check-fingerprint.js`.
+
 ## Lidarr Setup
 
 You need the nightly Lidarr image from lscr.io/linuxserver/lidarr:nightly which has plugins enabled
