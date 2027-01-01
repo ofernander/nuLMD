@@ -1115,6 +1115,10 @@ router.post('/lidarr/refresh/:mbid', async (req, res, next) => {
       return res.json({ success: false, error: 'Lidarr integration not enabled' });
     }
     const result = await lidarrClient.refreshArtistByMbid(mbid);
+    if (result.deferred) {
+      // Manual calls have no job row for automatic reconciliation.
+      return res.json({ ...result, error: `${result.error}. Retry manually when Lidarr is idle.` });
+    }
     res.json(result);
   } catch (error) {
     next(error);

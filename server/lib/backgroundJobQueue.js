@@ -42,8 +42,23 @@ const COOL_OFF_SECONDS = [15, 30, 60, 120, 240, 300];
 // Waiting album overview jobs are taken together, this many at a time, so their Wikipedia lookups go out batched
 const WIKI_ALBUM_BATCH = 20;
 
+// One row per root job, including legacy rows created before callback deferral.
+// started_at changes on every claim. Keep the PostgreSQL precision on round trip.
+const PENDING_CALLBACK = `
+  job_type = 'fetch_artist_albums' AND root_artist_mbid IS NOT NULL AND (
+    (metadata->>'lidarr_stage1_triggered' = 'true'
+      AND metadata->>'lidarr_stage1_delivered' IS DISTINCT FROM 'true')
+    OR (status = 'completed' AND metadata->>'lidarr_refresh_triggered' = 'true'
+      AND metadata->>'lidarr_refresh_delivered' IS DISTINCT FROM 'true')
+  )`;
+const CALLBACK_TIME = "COALESCE(GREATEST(started_at, completed_at), created_at)";
+
 class BackgroundJobQueue {
   constructor() {
+    this.delivering = new Set();
+    this.reconciling = false;
+    this.callbackCursor = '0';
+
     // MB worker pool
     this.mbWorkers = 0;
     this.maxMbWorkers = 1;
@@ -166,7 +181,7 @@ class BackgroundJobQueue {
               run_after = NULL,
               metadata = CASE
                 WHEN EXCLUDED.metadata IS NOT NULL THEN EXCLUDED.metadata
-                ELSE (COALESCE(metadata_jobs.metadata, '{}'::jsonb) - 'lidarr_refresh_triggered' - 'lidarr_refresh_delivered' - 'lidarr_stage1_triggered' - 'lidarr_stage1_delivered')
+                ELSE (COALESCE(metadata_jobs.metadata, '{}'::jsonb) - 'lidarr_refresh_triggered' - 'lidarr_refresh_delivered' - 'lidarr_stage1_triggered' - 'lidarr_stage1_delivered' - 'lidarr_stage1_command' - 'lidarr_refresh_command')
               END
         RETURNING id
       `, [jobType, entityType, entityMbid, priority, metadata ? JSON.stringify(metadata) : null, parentJobId, rootArtistMbid]);
@@ -364,17 +379,7 @@ class BackgroundJobQueue {
     }
 
     logger.info(`Job tree complete for artist ${rootArtistMbid} — triggering Lidarr refresh`);
-    // The claim above burns the one-shot trigger; delivery is confirmed separately via
-    // lidarr_refresh_delivered. If delivery never lands (stale connection, restart, or
-    // Lidarr still importing), reconcilePendingRefreshes() retries it later.
-    const lidarrClient = require('./lidarrClient');
-    if (lidarrClient.enabled) {
-      lidarrClient.waitForArtistAndRefresh(rootArtistMbid)
-        .then(res => { if (res && res.success) return this._markRefreshDelivered(rootArtistMbid); })
-        .catch(err => logger.warn(`Lidarr refresh failed for artist ${rootArtistMbid}: ${err.message}`));
-    } else {
-      logger.warn(`Lidarr refresh for ${rootArtistMbid} deferred — integration not ready; reconciliation will retry`);
-    }
+    for (const row of claimed.rows) this._submitCallback(row.id);
   }
 
   /**
@@ -394,102 +399,102 @@ class BackgroundJobQueue {
     `, [rootJobId]);
     if (claimed.rows.length === 0) return;
 
-    const lidarrClient = require('./lidarrClient');
-    if (!lidarrClient.enabled) {
-      logger.warn(`Lidarr refresh (catalog) for ${artistMbid} deferred — integration not ready; reconciliation will retry`);
-      return;
+    logger.info(`Catalog complete for artist ${artistMbid} — requesting Lidarr refresh`);
+    this._submitCallback(rootJobId);
+  }
+
+  // Do not block metadata workers or create a second long-running retry loop.
+  // The durable flags and the health sweep also handle newly added artists.
+  _submitCallback(id) {
+    this._deliverCallback(id).catch(error => logger.warn(`Callback job ${id}: ${error.message}`));
+  }
+
+  async _deliverCallback(id) {
+    const client = require('./lidarrClient');
+    const key = String(id);
+    if (!client.enabled || this.delivering.has(key)) return;
+    this.delivering.add(key);
+    try {
+      // Re-read AFTER taking the lock. Only stages already pending in this
+      // snapshot are covered by the POST. A later final stage must still run.
+      const { rows } = await database.query(`
+        SELECT root_artist_mbid, started_at::text AS generation, status, metadata,
+               EXTRACT(EPOCH FROM NOW() - ${CALLBACK_TIME})::int AS age_seconds
+        FROM metadata_jobs WHERE id = $1 AND ${PENDING_CALLBACK}
+          AND ${CALLBACK_TIME} > NOW() - INTERVAL '24 hours'
+      `, [id]);
+      const job = rows[0];
+      if (!job) return;
+      const result = await client.refreshArtistByMbid(job.root_artist_mbid);
+      if (!result.success) return;
+
+      const delivered = {};
+      if (job.metadata.lidarr_stage1_triggered && !job.metadata.lidarr_stage1_delivered) {
+        delivered.lidarr_stage1_delivered = true;
+        delivered.lidarr_stage1_command = result.commandId;
+      }
+      if (job.status === 'completed' && job.metadata.lidarr_refresh_triggered && !job.metadata.lidarr_refresh_delivered) {
+        delivered.lidarr_refresh_delivered = true;
+        delivered.lidarr_refresh_command = result.commandId;
+      }
+      // A forced run can reuse a row while the HTTP request is in flight.
+      const updated = await database.query(`
+        UPDATE metadata_jobs SET metadata = metadata || $2::jsonb
+        WHERE id = $1 AND started_at IS NOT DISTINCT FROM $3::timestamptz
+          AND ${PENDING_CALLBACK}
+        RETURNING id
+      `, [id, JSON.stringify(delivered), job.generation]);
+      if (updated.rows.length) {
+        logger.info(`Callback job ${id} accepted as command ${result.commandId} after ${job.age_seconds}s`);
+      }
+    } finally {
+      this.delivering.delete(key);
     }
-    logger.info(`Catalog complete for artist ${artistMbid} — refreshing Lidarr now (stage 1); images and overviews follow`);
-    lidarrClient.waitForArtistAndRefresh(artistMbid)
-      .then(res => { if (res && res.success) return this._markStage1Delivered(rootJobId); })
-      .catch(err => logger.warn(`Lidarr refresh (catalog) failed for artist ${artistMbid}: ${err.message}`));
   }
 
-  async _markStage1Delivered(rootJobId) {
-    await database.query(`
-      UPDATE metadata_jobs
-      SET metadata = COALESCE(metadata, '{}'::jsonb) || '{"lidarr_stage1_delivered": true}'::jsonb
-      WHERE id = $1
-    `, [rootJobId]);
-  }
-
-  /**
-   * Mark an artist's completed refresh as delivered so reconciliation stops retrying it.
-   */
-  async _markRefreshDelivered(rootArtistMbid) {
-    await database.query(`
-      UPDATE metadata_jobs
-      SET metadata = COALESCE(metadata, '{}'::jsonb) || '{"lidarr_refresh_delivered": true}'::jsonb
-      WHERE root_artist_mbid = $1 AND job_type = 'fetch_artist_albums' AND status = 'completed'
-    `, [rootArtistMbid]);
-  }
-
-  /**
-   * Re-deliver Lidarr refreshes that were triggered but never confirmed delivered —
-   * recovers refreshes missed during a stale connection or a restart. Bounded to trees
-   * completed in the last 24h so a genuinely-absent artist isn't retried forever.
-   * Called by the Lidarr health check when the connection is up.
-   */
   async reconcilePendingRefreshes() {
-    await this._reconcileCatalogRefreshes();
-    const res = await database.query(`
-      SELECT DISTINCT root_artist_mbid FROM metadata_jobs
-      WHERE job_type = 'fetch_artist_albums'
-        AND status = 'completed'
-        AND (metadata->>'lidarr_refresh_triggered') = 'true'
-        AND (metadata->>'lidarr_refresh_delivered') IS DISTINCT FROM 'true'
-        AND root_artist_mbid IS NOT NULL
-        AND completed_at > NOW() - INTERVAL '24 hours'
-      LIMIT 50
-    `);
-    if (res.rows.length === 0) return;
-
-    const lidarrClient = require('./lidarrClient');
-    if (!lidarrClient.enabled) return;
-
-    logger.info(`Reconcile: ${res.rows.length} artist(s) with undelivered Lidarr refresh — retrying`);
-    for (const row of res.rows) {
-      try {
-        const r = await lidarrClient.refreshArtistByMbid(row.root_artist_mbid);
-        if (r && r.success) {
-          await this._markRefreshDelivered(row.root_artist_mbid);
-          logger.info(`Reconcile: delivered refresh for ${row.root_artist_mbid}`);
+    const client = require('./lidarrClient');
+    if (!client.enabled || this.reconciling) return;
+    this.reconciling = true;
+    try {
+      // Rotate through blocked rows so a busy first page cannot starve later jobs.
+      const { rows } = await database.query(`
+        SELECT id, root_artist_mbid FROM metadata_jobs
+        WHERE ${PENDING_CALLBACK} AND ${CALLBACK_TIME} > NOW() - INTERVAL '24 hours'
+        ORDER BY (id <= $1), id LIMIT 50
+      `, [this.callbackCursor]);
+      if (!this.nextExpiryCheck || Date.now() >= this.nextExpiryCheck) {
+        const nearing = await database.query(`
+          SELECT id, root_artist_mbid, ${CALLBACK_TIME} <= NOW() - INTERVAL '24 hours' AS expired
+          FROM metadata_jobs WHERE ${PENDING_CALLBACK}
+            AND ${CALLBACK_TIME} <= NOW() - INTERVAL '23 hours'
+            AND ${CALLBACK_TIME} > NOW() - INTERVAL '25 hours'
+        `);
+        for (const job of nearing.rows) {
+          logger.warn(`Callback job ${job.id} for ${job.root_artist_mbid} ${job.expired ? 'expired, review for manual replay' : 'expires within one hour'}`);
         }
-        // skipped (artist not in Lidarr yet / unreachable) → leave undelivered; retried
-        // next sweep until the 24h window closes.
-      } catch (err) {
-        logger.warn(`Reconcile: failed for ${row.root_artist_mbid}: ${err.message}`);
+        this.nextExpiryCheck = Date.now() + 30 * 60 * 1000;
       }
-    }
-  }
-
-  // Stage 1 refreshes that were triggered but never confirmed delivered (same 24 hour window)
-  async _reconcileCatalogRefreshes() {
-    const res = await database.query(`
-      SELECT id, root_artist_mbid FROM metadata_jobs
-      WHERE job_type = 'fetch_artist_albums'
-        AND (metadata->>'lidarr_stage1_triggered') = 'true'
-        AND (metadata->>'lidarr_stage1_delivered') IS DISTINCT FROM 'true'
-        AND root_artist_mbid IS NOT NULL
-        AND COALESCE(completed_at, started_at, created_at) > NOW() - INTERVAL '24 hours'
-      LIMIT 50
-    `);
-    if (res.rows.length === 0) return;
-
-    const lidarrClient = require('./lidarrClient');
-    if (!lidarrClient.enabled) return;
-
-    logger.info(`Reconcile: ${res.rows.length} artist(s) with undelivered Lidarr catalog refresh — retrying`);
-    for (const row of res.rows) {
-      try {
-        const r = await lidarrClient.refreshArtistByMbid(row.root_artist_mbid);
-        if (r && r.success) {
-          await this._markStage1Delivered(row.id);
-          logger.info(`Reconcile: delivered catalog refresh for ${row.root_artist_mbid}`);
+      if (!rows.length) return;
+      this.callbackCursor = rows[rows.length - 1].id;
+      // One snapshot skips a whole busy batch. Never use it to authorize a POST.
+      const blocked = await client.refreshBlockers();
+      if (!blocked) return;
+      // Resolve newly added artists in one request, not a full map fetch per miss.
+      if (rows.some(row => !client.artistMap.has(row.root_artist_mbid))) {
+        if (!(await client.refreshArtistMap()).reachable) return;
+      }
+      for (const job of rows) {
+        const artist = client.artistMap.get(job.root_artist_mbid);
+        if (!artist || blocked.has(artist.id)) continue;
+        try {
+          await this._deliverCallback(job.id);
+        } catch (error) {
+          logger.warn(`Reconcile: job ${job.id}: ${error.message}`);
         }
-      } catch (err) {
-        logger.warn(`Reconcile: catalog refresh failed for ${row.root_artist_mbid}: ${err.message}`);
       }
+    } finally {
+      this.reconciling = false;
     }
   }
 
@@ -1172,10 +1177,14 @@ class BackgroundJobQueue {
 
   async _cleanupOldJobs() {
     // Keep the most recent 500 terminal-state jobs; delete the rest.
-    // Active jobs (pending/processing) are never touched.
+    // Keep deferred notifications throughout their retry window. A disabled
+    // installation should not accumulate undeliverable callbacks.
+    const protectCallbacks = require('./lidarrClient').enabled;
     const result = await database.query(`
       DELETE FROM metadata_jobs
       WHERE status IN ('completed', 'failed')
+        AND ($1::boolean IS FALSE OR (${PENDING_CALLBACK}
+          AND ${CALLBACK_TIME} > NOW() - INTERVAL '24 hours') IS NOT TRUE)
         AND id NOT IN (
           SELECT id FROM metadata_jobs
           WHERE status IN ('completed', 'failed')
@@ -1183,7 +1192,7 @@ class BackgroundJobQueue {
           LIMIT 500
         )
       RETURNING id
-    `);
+    `, [protectCallbacks]);
     if (result.rows.length > 0) {
       logger.info(`Pruned ${result.rows.length} old terminal-state jobs (retention: 500)`);
     }

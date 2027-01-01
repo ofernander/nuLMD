@@ -24,6 +24,7 @@ class LidarrClient {
     
     // MBID → Lidarr integer ID cache
     this.artistMap = new Map();
+    this.refreshing = new Set();
     this.lastMapRefresh = null;
     this.mapRefreshInterval = 30 * 60 * 1000; // 30 minutes
 
@@ -221,29 +222,70 @@ class LidarrClient {
     return reachable ? this.artistMap.has(mbid) : null;
   }
 
-  /**
-   * Trigger RefreshArtist command in Lidarr.
-   * @param {number} lidarrArtistId - Lidarr internal artist ID
-   * @returns {Promise<{success: boolean, commandId?: number, error?: string}>}
-   */
-  async refreshArtist(lidarrArtistId) {
-    if (!this.client) {
-      return { success: false, error: 'Client not initialized' };
-    }
-
+  // A missing/empty artist list can mean the whole library. Never interpret
+  // an unreadable command response as permission to start a second writer.
+  async refreshBlockers() {
+    const blocked = new Set();
     try {
+      const { data } = await this.client.get('/command');
+      if (!Array.isArray(data)) return null;
+      for (const command of data) {
+        const name = command?.name ?? command?.body?.name;
+        if (typeof name !== 'string' || !name.trim()) return null;
+        if (name.toLowerCase() !== 'refreshartist') continue;
+        const status = String(command.status).toLowerCase();
+        if (['completed', 'failed', 'aborted', 'cancelled', 'canceled', 'orphaned'].includes(status)) continue;
+        if (!['queued', 'started', 'running'].includes(status)) return null;
+        const body = command.body ?? command;
+        const ids = body.artistIds ?? [body.artistId];
+        if (!Array.isArray(ids) || !ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+          return null;
+        }
+        for (const id of ids) blocked.add(id);
+      }
+      return blocked;
+    } catch (error) {
+      logger.warn(`Lidarr-Client: cannot check active commands: ${this._formatError(error)}`);
+      return null;
+    }
+  }
+
+  // Applies to both callback stages, reconciliation and manual requests.
+  async refreshArtist(lidarrArtistId) {
+    if (!this.client) return { success: false, error: 'Client not initialized' };
+
+    const defer = error => {
+      logger.info(`Lidarr-Client: deferring artist ID ${lidarrArtistId}: ${error}`);
+      return { success: false, deferred: true, error };
+    };
+    if (this.refreshing.has(lidarrArtistId)) return defer('Refresh submission in progress');
+    this.refreshing.add(lidarrArtistId);
+    try {
+      // Recheck immediately before every POST, even after a busy-sweep prefilter.
+      const blocked = await this.refreshBlockers();
+      if (!blocked) return defer('Library refresh or unknown command state');
+      if (blocked.has(lidarrArtistId)) return defer('Artist refresh already active');
+
       const response = await this.client.post('/command', {
         name: 'RefreshArtist',
         artistIds: [lidarrArtistId]
       });
 
       const commandId = response.data?.id;
+      if (!Number.isSafeInteger(commandId) || commandId <= 0) return defer('Missing command ID');
+      const status = String(response.data.status).toLowerCase();
+      if (['failed', 'aborted', 'cancelled', 'canceled', 'orphaned'].includes(status)) {
+        logger.warn(`Lidarr-Client: command ${commandId} for artist ID ${lidarrArtistId} returned ${status}`);
+        return { success: false, commandId, error: `Lidarr command ${status}` };
+      }
       logger.info(`Lidarr-Client: RefreshArtist command sent for artist ID ${lidarrArtistId} — command ID ${commandId}`);
       return { success: true, commandId };
     } catch (error) {
       const msg = this._formatError(error);
       logger.error(`Lidarr-Client: RefreshArtist failed for artist ID ${lidarrArtistId}: ${msg}`);
       return { success: false, error: msg };
+    } finally {
+      this.refreshing.delete(lidarrArtistId);
     }
   }
 
@@ -272,50 +314,6 @@ class LidarrClient {
     }
 
     return this.refreshArtist(lidarrId);
-  }
-
-  /**
-   * Poll Lidarr until the artist appears, then trigger refresh.
-   * Polls every 15s. Distinguishes Lidarr being unreachable from artist genuinely
-   * absent — only counts attempts where Lidarr was reachable against the give-up budget.
-   * Fire-and-forget — does not block the caller.
-   */
-  async waitForArtistAndRefresh(mbid) {
-    if (!this.enabled || !this.client) {
-      logger.warn(`Lidarr-Client: waitForArtistAndRefresh called but client not ready for ${mbid}`);
-      return;
-    }
-
-    const MAX_NOT_FOUND_ATTEMPTS = 40; // 40 x 15s = 10 minutes of Lidarr being up but artist absent
-    const INTERVAL_MS = 15000;
-    let notFoundAttempts = 0;
-
-    while (true) {
-      try {
-        const { reachable } = await this.refreshArtistMap();
-        if (!reachable) {
-          logger.warn(`Lidarr-Client: Lidarr unreachable while waiting for artist ${mbid} — will retry in ${INTERVAL_MS / 1000}s`);
-          await new Promise(r => setTimeout(r, INTERVAL_MS));
-          continue;
-        }
-        const lidarrId = this.artistMap.get(mbid)?.id;
-        if (lidarrId) {
-          logger.info(`Lidarr-Client: artist ${mbid} found in Lidarr — triggering refresh`);
-          return this.refreshArtist(lidarrId);
-        }
-      } catch (err) {
-        logger.warn(`Lidarr-Client: poll failed for ${mbid}: ${err.message}`);
-        await new Promise(r => setTimeout(r, INTERVAL_MS));
-        continue;
-      }
-      notFoundAttempts++;
-      if (notFoundAttempts >= MAX_NOT_FOUND_ATTEMPTS) {
-        logger.warn(`Lidarr-Client: artist ${mbid} not found in Lidarr after ${MAX_NOT_FOUND_ATTEMPTS} reachable attempts — giving up`);
-        return;
-      }
-      logger.info(`Lidarr-Client: artist ${mbid} not in Lidarr yet (attempt ${notFoundAttempts}/${MAX_NOT_FOUND_ATTEMPTS}), retrying in ${INTERVAL_MS / 1000}s`);
-      await new Promise(r => setTimeout(r, INTERVAL_MS));
-    }
   }
 
   /**
